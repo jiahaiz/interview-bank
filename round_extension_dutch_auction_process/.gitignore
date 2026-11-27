@@ -1,0 +1,17 @@
+*.pyc
+**/__pycache__
+
+# macOS
+.DS_Store
+
+# venv
+.venv/
+venv/
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# uv
+uv.lock

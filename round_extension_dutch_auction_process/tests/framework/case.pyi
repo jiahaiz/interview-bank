@@ -2,6 +2,7 @@ import unittest
 from contextlib import AbstractContextManager
 
 from app.auction.client import Client
+from app.auction.processes import DutchAuctionProcess
 from app.auction.processes import RoundsAuctionProcess
 
 class RoundContext:
@@ -18,7 +19,10 @@ class AuctionCase:
     def add_clients(self, process: object, *clients: Client) -> None: ...
     def assert_rounds(self, count: int) -> None: ...
     def assert_won(
-        self, process: RoundsAuctionProcess, client: Client, amount: int
+        self,
+        process: RoundsAuctionProcess | DutchAuctionProcess,
+        client: Client,
+        amount: int,
     ) -> None: ...
     def assert_winner(self, round: int, client: Client) -> None: ...
     def assert_overtaken_by(

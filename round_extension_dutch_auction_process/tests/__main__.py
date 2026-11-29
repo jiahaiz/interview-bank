@@ -52,7 +52,7 @@ def _load_suite(arg: str) -> unittest.TestSuite:
         for line_number in line_numbers:
             found = _find_test_at_line(filepath, line_number)
             if found is None:
-                print(f"No test found at {filepath}:{line_number}", file=sys.stderr)
+                print(f"{filepath}:{line_number} 这一行没有测试", file=sys.stderr)
                 sys.exit(1)
             if found not in seen:
                 seen.add(found)
@@ -73,21 +73,21 @@ def _load_suite(arg: str) -> unittest.TestSuite:
 def _usage() -> str:
     prog = os.environ.get("TEST_PROG", str(Path(sys.argv[0]).relative_to(Path.cwd())))
     return f"""\
-Usage: {prog} [OPTIONS] [TARGET ...]
+用法：{prog} [选项] [目标 ...]
 
-Run all tests, or narrow to a specific file, class, or method.
+运行全部测试，或只跑某个文件、类、方法。
 
-  {prog}                                      run all tests
-  {prog} tests/my_tests.py                    run one file
-  {prog} tests/my_tests.py:42                 run test containing line 42
-  {prog} tests/my_tests.py:42,63,89           run tests at multiple lines
-  {prog} tests/my_tests.py::MyTests           run one class
-  {prog} tests/my_tests.py::MyTests::test_foo run one method
+  {prog}                                      运行全部测试
+  {prog} tests/my_tests.py                    只跑一个文件
+  {prog} tests/my_tests.py:42                 只跑包含第 42 行的测试
+  {prog} tests/my_tests.py:42,63,89           跑多行各自所在的测试
+  {prog} tests/my_tests.py::MyTests           只跑一个类
+  {prog} tests/my_tests.py::MyTests::test_foo 只跑一个方法
 
-Options:
-  --with-output    show print output from tests
+选项：
+  --with-output    显示测试里的打印输出
 
-Multiple targets are accepted and run together.
+可以同时给多个目标，一起运行。
 """
 
 
@@ -103,7 +103,7 @@ def main() -> None:
 
     unknown = [arg for arg in args if arg.startswith("-")]
     if unknown:
-        print(f"Unknown option(s): {' '.join(unknown)}", file=sys.stderr)
+        print(f"不认识的选项：{' '.join(unknown)}", file=sys.stderr)
         print(_usage(), end="", file=sys.stderr)
         sys.exit(1)
 

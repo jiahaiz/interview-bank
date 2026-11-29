@@ -1,4 +1,5 @@
 import contextlib
+import inspect
 import io
 import os
 import re
@@ -13,6 +14,7 @@ from app.auction.client import Client
 from app.auction.process import ActionMessage
 from app.auction.process import AuctionProcess
 from app.auction.process import Bid
+from app.auction.processes import DutchAuctionProcess
 from app.auction.processes import RoundsAuctionProcess
 
 _GREEN = "\033[92m"
@@ -21,6 +23,9 @@ _YELLOW = "\033[93m"
 _BOLD = "\033[1m"
 _DIM = "\033[2m"
 _RESET = "\033[0m"
+
+# 超过这个轮数仍未结束就判失败，避免死循环把测试卡住
+MAX_ROUNDS = 1000
 
 
 def _to_snake(name: str) -> str:
@@ -111,6 +116,8 @@ class _AuctionSpy(Client):
 
     def act(self) -> list:
         self._finalize_current_round()
+        if len(self.rounds) >= MAX_ROUNDS:
+            raise AssertionError(f"已经跑了 {MAX_ROUNDS} 轮还没结束，可能死循环了")
         self._current_round = _Round(
             number=len(self.rounds),
             leader_before=self._current_leader,
@@ -121,6 +128,12 @@ class _AuctionSpy(Client):
         if self._current_round is not None:
             self.rounds.append(self._current_round)
             self._current_round = None
+
+    def all_rounds(self) -> list[_Round]:
+        # 拍卖结束时没有广播结果的话，最后一轮还没收尾，这里一并算上
+        if self._current_round is not None:
+            return [*self.rounds, self._current_round]
+        return self.rounds
 
 
 class RoundContext:
@@ -172,58 +185,59 @@ class AuctionCase(unittest.TestCase, metaclass=Meta):
             process.join(client)
 
     def assert_rounds(self, count: int) -> None:
-        actual = len(self._spy.rounds)
+        actual = len(self._spy.all_rounds())
         if actual != count:
-            self.fail(f"Expected {count} rounds, got {actual}")
+            self.fail(f"期望跑 {count} 轮，实际跑了 {actual} 轮")
 
     def assert_won(
-        self, process: RoundsAuctionProcess, client: Client, amount: int
+        self,
+        process: RoundsAuctionProcess | DutchAuctionProcess,
+        client: Client,
+        amount: int,
     ) -> None:
         bid = process.highest_bid
         if bid is None:
-            self.fail("No winning bid")
+            self.fail("没有成交")
         if bid.client != client:
-            self.fail(f"Expected {client} to win, got {bid.client}")
+            self.fail(f"期望 {client} 成交，实际是 {bid.client}")
         if bid.amount != amount:
-            self.fail(f"Expected winning bid of {amount}, got {bid.amount}")
+            self.fail(f"期望成交价 {amount}，实际是 {bid.amount}")
 
     def assert_winner(self, round: int, client: Client) -> None:
         leader = self._get_round(round).leader_after
         if leader is None:
-            self.fail(f"No leader at end of round {round}")
+            self.fail(f"第 {round} 轮结束时没有领先者")
         if leader.client != client:
-            self.fail(f"Expected {client} to lead round {round}, got {leader.client}")
+            self.fail(f"期望第 {round} 轮由 {client} 领先，实际是 {leader.client}")
 
     def assert_overtaken_by(self, round: int, old: Client | None, new: Client) -> None:
         for overtake in self._get_round(round).overtakes:
             if overtake.prev_client() == old and overtake.current.client == new:
                 return
-        self.fail(f"No overtake from {old} to {new} in round {round}")
+        self.fail(f"第 {round} 轮没有出现 {new} 超过 {old}")
 
     def assert_bid(self, round: int, client: Client, amount: int | None = None) -> None:
         for bid in self._get_round(round).bids:
             if bid.client == client:
                 if amount is None or bid.amount == amount:
                     return
-                self.fail(
-                    f"{client} bid {bid.amount} in round {round}, expected {amount}"
-                )
-        self.fail(f"{client} did not bid in round {round}")
+                self.fail(f"{client} 在第 {round} 轮出价 {bid.amount}，期望 {amount}")
+        self.fail(f"{client} 在第 {round} 轮没有出价")
 
     def assert_no_bids(self, round: int, client: Client | None = None) -> None:
         if client is None:
             bids = self._get_round(round).bids
             if bids:
-                self.fail(f"Expected no bids in round {round}, got {bids}")
+                self.fail(f"期望第 {round} 轮没人出价，实际有 {bids}")
         else:
             for bid in self._get_round(round).bids:
                 if bid.client == client:
-                    self.fail(f"{client} bid in round {round}")
+                    self.fail(f"{client} 在第 {round} 轮出价了")
 
     def assert_no_overtakes(self, round: int) -> None:
         overtakes = self._get_round(round).overtakes
         if overtakes:
-            self.fail(f"Expected no overtakes in round {round}, got {overtakes}")
+            self.fail(f"期望第 {round} 轮没有人超过领先者，实际有 {overtakes}")
 
     @contextlib.contextmanager
     def in_round(self, round: int) -> Generator["RoundContext"]:
@@ -232,17 +246,16 @@ class AuctionCase(unittest.TestCase, metaclass=Meta):
     def assert_price(self, round: int, price: int) -> None:
         leader = self._get_round(round).leader_after
         if leader is None:
-            self.fail(f"No leader at end of round {round}")
+            self.fail(f"第 {round} 轮结束时没有领先者")
         if leader.amount != price:
-            self.fail(f"Expected price {price} in round {round}, got {leader.amount}")
+            self.fail(f"期望第 {round} 轮价格 {price}，实际是 {leader.amount}")
 
     def _get_round(self, round: int) -> _Round:
-        for r in self._spy.rounds:
+        rounds = self._spy.all_rounds()
+        for r in rounds:
             if r.number == round:
                 return r
-        self.fail(
-            f"Round {round} not found. Available: {[r.number for r in self._spy.rounds]}"
-        )
+        self.fail(f"找不到第 {round} 轮，现有轮次：{[r.number for r in rounds]}")
 
 
 class Runner:
@@ -253,14 +266,23 @@ class Runner:
         self.show_output = show_output
 
     def run(self, suite: unittest.TestSuite) -> unittest.TestResult:
-        tests = self._flatten(suite)
+        tests = self._ordered(self._flatten(suite))
         result = unittest.TestResult()
 
-        self._write(f"\n{self._fmt('Running tests...', _DIM)}\n\n")
+        self._write(f"\n{self._fmt('正在运行测试…', _DIM)}\n")
         total_start = time.monotonic()
+        current_group: str | None = None
 
         for test in tests:
-            label = f"{type(test).__name__}.{test._testMethodName}"
+            group = self._group_title(test)
+            if group != current_group:
+                self._write(f"\n{self._fmt(group, _BOLD)}\n")
+                current_group = group
+
+            label = test._testMethodName
+            description = test.shortDescription()
+            if description:
+                label = f"{description}  {self._fmt(label, _DIM)}"
 
             failures_before = len(result.failures)
             errors_before = len(result.errors)
@@ -350,17 +372,41 @@ class Runner:
         passed = total - failed - skipped
 
         if failed == 0:
-            summary = self._fmt(f"  {passed}/{total} passed", _GREEN + _BOLD)
+            summary = self._fmt(f"  共 {total} 条，通过 {passed} 条", _GREEN + _BOLD)
         else:
             summary = (
-                self._fmt(f"  {passed}/{total} passed", _GREEN + _BOLD)
-                + ", "
-                + self._fmt(f"{failed} failed", _RED + _BOLD)
+                self._fmt(f"  共 {total} 条，通过 {passed} 条", _GREEN + _BOLD)
+                + "，"
+                + self._fmt(f"失败 {failed} 条", _RED + _BOLD)
             )
         if skipped:
-            summary += f", {self._fmt(f'{skipped} skipped', _YELLOW)}"
+            summary += f"，{self._fmt(f'跳过 {skipped} 条', _YELLOW)}"
 
         self._write(f"{summary}  {self._fmt(f'{elapsed:.2f}s', _DIM)}\n")
+
+    def _group_title(self, test: unittest.TestCase) -> str:
+        # 用测试类的 docstring 第一行做分组标题，比如「任务 1：轮次延长」
+        if type(test).__name__ == "_FailedTest":
+            return "无法导入的测试文件"
+        doc = type(test).__doc__
+        if doc and doc.strip():
+            return doc.strip().splitlines()[0]
+        return type(test).__name__
+
+    def _ordered(self, tests: list[unittest.TestCase]) -> list[unittest.TestCase]:
+        # 测试类按文件顺序排，类里的方法按书写顺序排
+        class_order: dict[type, int] = {}
+        for test in tests:
+            class_order.setdefault(type(test), len(class_order))
+
+        def line_of(test: unittest.TestCase) -> int:
+            try:
+                method = getattr(type(test), test._testMethodName)
+                return inspect.getsourcelines(method)[1]
+            except AttributeError, OSError, TypeError:
+                return 0
+
+        return sorted(tests, key=lambda t: (class_order[type(t)], line_of(t)))
 
     def _flatten(self, suite: unittest.TestSuite) -> list[unittest.TestCase]:
         tests: list[unittest.TestCase] = []

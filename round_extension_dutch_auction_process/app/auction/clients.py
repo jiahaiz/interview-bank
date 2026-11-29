@@ -6,6 +6,8 @@ from app.auction.process import Bid
 
 
 class AllInClient(Client):
+    """每轮都出同一个固定价"""
+
     def __init__(self, amount: int) -> None:
         self.amount: int = amount
 
@@ -16,7 +18,32 @@ class AllInClient(Client):
         return [(ActionMessage.BID, Bid(self, self.amount))]
 
 
+class OutbidClient(Client):
+    """竞价型买家：自己不领先时，在当前最高价上加 step 出价，直到 max_amount 为止"""
+
+    def __init__(self, step: int, max_amount: int) -> None:
+        self.step: int = step
+        self.max_amount: int = max_amount
+        self.leader: Bid | None = None
+
+    def notify(self, message: str, data: object) -> None:
+        if message == AuctionProcess.MESSAGE_BID_OVERTAKEN and isinstance(data, Bid):
+            self.leader = data
+
+    def act(self) -> list[Action]:
+        if self.leader is not None and self.leader.client is self:
+            return []
+
+        price = (self.leader.amount if self.leader else 0) + self.step
+        if price > self.max_amount:
+            return []
+
+        return [(ActionMessage.BID, Bid(self, price))]
+
+
 class TattlerClient(Client):
+    """旁观者：不出价，只把收到的消息和每轮状态打印出来"""
+
     def __init__(self) -> None:
         super().__init__()
         self.rounds: int = 0
@@ -25,25 +52,38 @@ class TattlerClient(Client):
     def notify(self, message: str, data: object) -> None:
         match (message, data):
             case (AuctionProcess.MESSAGE_STARTED, {"rounds": rounds}):
-                print(f"The auction has started and will last {rounds} rounds")
+                print(f"拍卖开始，共 {rounds} 轮")
 
-            case (AuctionProcess.MESSAGE_BID_OVERTAKEN, Bid()):
-                print(f"Bid #{data} has overtaken the last bid")
-                self.winner = data
+            case (
+                AuctionProcess.MESSAGE_BID_OVERTAKEN,
+                Bid(client=client, amount=amount),
+            ):
+                print(f"  {client} 出价 {amount}，成为当前最高价")
+                self.winner = data  # type: ignore[assignment]
 
-            case (AuctionProcess.MESSAGE_WINNER, Bid()):
-                print(f"Bid #{data} has won the auction")
+            case (AuctionProcess.MESSAGE_WINNER, Bid(client=client, amount=amount)):
+                print(f"拍卖结束：{client} 以 {amount} 成交")
 
-            case (message, _data):
-                print(f"Unknown message: {message}")
+            case (AuctionProcess.MESSAGE_NO_WINNER, _):
+                print("拍卖结束：流拍，没有人成交")
+
+            case (message, data):
+                print(f"  收到消息 {message}：{data}")
 
     def act(self) -> list[Action]:
         self.rounds = self.rounds + 1
-        print(f"Round {self.rounds} and the winner is {self.winner}")
+        if self.winner is None:
+            print(f"第 {self.rounds} 轮，当前还没有人领先")
+        else:
+            print(
+                f"第 {self.rounds} 轮，当前领先：{self.winner.client} {self.winner.amount}"
+            )
         return []
 
 
 class SniperClient(Client):
+    """狙击手：根据开拍时公布的总轮数倒数，只在最后一轮出价"""
+
     def __init__(self, amount: int) -> None:
         super().__init__()
         self.amount: int = amount

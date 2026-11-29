@@ -18,7 +18,7 @@ def _extract_var_name(frame: inspect.FrameInfo) -> str | None:
         except SyntaxError:
             return None
 
-    # Handle `x = SomeClient(...)` or `x: T = SomeClient(...)`
+    # 取 `x = SomeClient(...)` 或 `x: T = SomeClient(...)` 里的变量名，用于打印
     if isinstance(tree, ast.Module) and tree.body:
         stmt = tree.body[0]
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
